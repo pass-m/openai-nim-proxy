@@ -1,6 +1,7 @@
 // server.js - OpenAI to NVIDIA NIM API Proxy
 const express = require('express');
 const cors = require('cors');
+const crypto = require('crypto');
 const axios = require('axios');
 
 const app = express();
@@ -13,6 +14,9 @@ app.use(express.json());
 // NVIDIA NIM API configuration
 const NIM_API_BASE = process.env.NIM_API_BASE || 'https://integrate.api.nvidia.com/v1';
 const NIM_API_KEY = process.env.NIM_API_KEY;
+
+// Password clients must send as their API key: "Authorization: Bearer <PROXY_API_KEY>"
+const PROXY_API_KEY = process.env.PROXY_API_KEY;
 
 // 🔥 REASONING DISPLAY TOGGLE - Shows/hides reasoning in output
 const SHOW_REASONING = false; // Set to true to show reasoning with <think> tags
@@ -39,6 +43,24 @@ app.get('/health', (req, res) => {
     reasoning_display: SHOW_REASONING,
     thinking_mode: ENABLE_THINKING_MODE
   });
+});
+
+// Require the proxy password on every /v1 route; refuse all requests if none is configured
+const digest = (value) => crypto.createHash('sha256').update(value).digest();
+
+app.use('/v1', (req, res, next) => {
+  if (!PROXY_API_KEY) {
+    return res.status(503).json({
+      error: { message: 'PROXY_API_KEY is not set on the server', type: 'server_error', code: 503 }
+    });
+  }
+  const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  if (!crypto.timingSafeEqual(digest(token), digest(PROXY_API_KEY))) {
+    return res.status(401).json({
+      error: { message: 'Invalid API key', type: 'invalid_request_error', code: 401 }
+    });
+  }
+  next();
 });
 
 // List models endpoint (OpenAI compatible)
